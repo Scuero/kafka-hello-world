@@ -1,0 +1,118 @@
+# ╔══════════════════════════════════════════════════════════════╗
+# ║  🌍 Kafka Weather Pipeline — Docker Compose                ║
+# ║                                                            ║
+# ║  Servicios:                                                ║
+# ║    1. kafka      → Broker (KRaft, sin Zookeeper)           ║
+# ║    2. producer   → FastAPI que obtiene clima y publica     ║
+# ║    3. consumer-north → Transforma datos hemisferio norte   ║
+# ║    4. consumer-south → Transforma datos hemisferio sur     ║
+# ║    5. storage    → Consumer + PostgreSQL + API consulta    ║
+# ╚══════════════════════════════════════════════════════════════╝
+
+services:
+
+  # ────────────────────────────────────────────
+  # 📨 KAFKA (modo KRaft — sin Zookeeper)
+  # ────────────────────────────────────────────
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+
+      # Listeners
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # Crear topics automáticamente
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+      # Replicación (1 broker = factor 1)
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+      # ID del cluster (requerido por KRaft)
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    healthcheck:
+      test: /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_DB: weatherdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  producer:
+    build: ./producer
+    container_name: producer
+    ports:
+      - "8000:8000"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER: kafka:9092
+
+  consumer-north:
+    build: ./consumer
+    container_name: consumer-north
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER: kafka:9092
+      HEMISPHERE: north
+
+  consumer-south:
+    build: ./consumer
+    container_name: consumer-south
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER: kafka:9092
+      HEMISPHERE: south
+
+  storage:
+    build: ./storage
+    container_name: storage
+    ports:
+      - "8001:8001"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER: kafka:9092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: weatherdb
+      DB_USER: postgres
+      DB_PASS: postgres
+
+volumes:
+  kafka_data:
+  pg_data:
